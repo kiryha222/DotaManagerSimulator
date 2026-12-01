@@ -4801,6 +4801,18 @@ a {
     grid-template-columns: minmax(0,1fr) 105px 30px
   }
 }
+.local-asset-picker {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  clip-path: inset(50%);
+  overflow: hidden
+}
+.local-asset-controls:focus-within label {
+  outline: 2px solid var(--green);
+  outline-offset: 2px
+}
 .rare-event-overlay {
   position: fixed;
   inset: 0;
@@ -15254,6 +15266,18 @@ a {
   .form-row {
     grid-template-columns: minmax(0,1fr) 105px 30px
   }
+}
+.local-asset-picker {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  clip-path: inset(50%);
+  overflow: hidden
+}
+.local-asset-controls:focus-within label {
+  outline: 2px solid var(--green);
+  outline-offset: 2px
 }
 .rare-event-overlay {
   position: fixed;
@@ -28521,35 +28545,103 @@ validateSave = function(x) {
 };
 
 // Optional local portraits and team logos. Missing files fall back to initials.
+const assetFileNames = [];
+
+ // Populated by the build when img files are available.
 function compactAssetName(name) {
   return String(name || "").normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
-function assetPath(kind, name) {
-  let raw = String(name || "").trim(), stem = kind === "team" ? compactAssetName(raw) : raw;
-  return "img/" + encodeURIComponent(stem) + ".png";
+function indexAssetFiles(entries) {
+  const exact = new Map;
+  const folded = new Map;
+  for (const entry of entries) {
+    exact.set(entry.name, entry);
+    const key = entry.name.normalize("NFKC").toLowerCase();
+    if (!folded.has(key)) folded.set(key, entry);
+  }
+  return {
+    exact: exact,
+    folded: folded
+  };
 }
 
-function fallbackAssetPath(kind, name) {
-  let raw = String(name || "").trim(), stem = kind === "team" ? raw : compactAssetName(raw);
-  if (stem === raw && kind !== "team" || stem === compactAssetName(raw) && kind === "team") return "";
-  return "img/" + encodeURIComponent(stem) + ".png";
+const builtAssetFiles = indexAssetFiles(assetFileNames.map(name => ({
+  name: name
+})));
+
+let localAssetFiles = indexAssetFiles([]);
+
+const localAssetUrls = new Map;
+
+function indexedAssetUrl(index, stem) {
+  const filename = stem + ".png";
+  const entry = index.exact.get(filename) || index.folded.get(filename.normalize("NFKC").toLowerCase());
+  if (!entry) return "";
+  if (!entry.file) return "img/" + encodeURIComponent(entry.name);
+  if (!localAssetUrls.has(entry.file)) localAssetUrls.set(entry.file, URL.createObjectURL(entry.file));
+  return localAssetUrls.get(entry.file);
+}
+
+function assetPaths(kind, name) {
+  const raw = String(name || "").trim();
+  const compact = compactAssetName(raw);
+  const stems = [ ...new Set(kind === "team" ? [ compact, raw ] : [ raw, compact ]) ].filter(Boolean);
+  const paths = new Set;
+  for (const index of [ localAssetFiles, builtAssetFiles ]) {
+    for (const stem of stems) {
+      const url = indexedAssetUrl(index, stem);
+      if (url) paths.add(url);
+    }
+  }
+  const titleCase = value => value.toLowerCase().replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (_, separator, letter) => separator + letter.toUpperCase());
+  const normalized = titleCase(raw);
+  const variants = [ ...stems, ...stems.map(stem => stem.toLowerCase()), ...stems.map(stem => stem.toUpperCase()), normalized, compactAssetName(normalized) ];
+  for (const stem of variants.filter(Boolean)) paths.add("img/" + encodeURIComponent(stem) + ".png");
+  return [ ...paths ];
 }
 
 globalThis.assetFallback = function(image) {
-  let fallback = image.dataset.fallback;
-  if (fallback) {
-    delete image.dataset.fallback;
-    image.src = fallback;
-    return;
-  }
-  image.remove();
+  const pending = JSON.parse(image.dataset.assetPaths || "[]");
+  const next = pending.shift();
+  if (!next) return image.remove();
+  image.dataset.assetPaths = JSON.stringify(pending);
+  image.src = next;
 };
 
 function assetImage(kind, name, className = "") {
-  let primary = assetPath(kind, name), fallback = fallbackAssetPath(kind, name);
-  return `<img class="${className}" src="${esc(primary)}"${fallback ? ` data-fallback="${esc(fallback)}"` : ""} alt="" loading="lazy" decoding="async" onerror="assetFallback(this)">`;
+  const [source, ...pending] = assetPaths(kind, name);
+  if (!source) return "";
+  return `<img class="${className}" src="${esc(source)}" data-asset-paths="${esc(JSON.stringify(pending))}"\n    alt="" loading="lazy" decoding="async" onerror="assetFallback(this)">`;
 }
+
+function useLocalAssetFiles(files) {
+  const entries = [ ...files ].filter(file => /\.png$/i.test(file.name) && (!file.webkitRelativePath || file.webkitRelativePath.split("/").length === 2)).map(file => ({
+    name: file.name,
+    file: file
+  })).sort((a, b) => a.name.localeCompare(b.name));
+  if (!entries.length) return false;
+  for (const url of localAssetUrls.values()) URL.revokeObjectURL(url);
+  localAssetUrls.clear();
+  localAssetFiles = indexAssetFiles(entries);
+  return true;
+}
+
+const settingsBeforeAssetPicker = renderSettings;
+
+renderSettings = function() {
+  return settingsBeforeAssetPicker() + `<div class="flex wrap mt local-asset-controls">\n    <label for="local-asset-files" class="btn ghost small">Вибрати папку img</label>\n    <input id="local-asset-files" type="file" accept=".png" multiple webkitdirectory class="local-asset-picker"\n      aria-label="Вибрати папку з фото й логотипами">\n  </div>`;
+};
+
+document.addEventListener("change", event => {
+  if (event.target.id !== "local-asset-files") return;
+  if (!useLocalAssetFiles(event.target.files || [])) {
+    toast("У папці немає PNG-файлів.", true);
+    return;
+  }
+  render();
+  toast("Фото й логотипи підключено.");
+});
 
 function teamLogo(name, className = "") {
   return `<span class="team-logo ${className}" aria-hidden="true"><span>${esc(String(name || "?").replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2).toUpperCase() || "?")}</span>${assetImage("team", name, "team-logo-image")}</span>`;
